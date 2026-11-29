@@ -1,8 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { satoshi, montserrat } from "./fonts";
-import { Providers } from "./providers";
 import { site, socials } from "@/lib/data/site";
-import { services } from "@/lib/data/services";
 import "./globals.css";
 
 const title = "VΛNTΛ";
@@ -15,10 +13,7 @@ const ogImage = {
   alt: `${site.name} — ${site.tagline}`,
 };
 
-/**
- * Organization schema for rich results + LLM/GEO grounding. Sourced entirely
- * from lib/data/site.ts + services.ts — no hardcoded copy.
- */
+/** Organization schema for rich results + LLM/GEO grounding (lib/data/site.ts). */
 const organizationSchema = {
   "@context": "https://schema.org",
   "@type": "Organization",
@@ -29,7 +24,6 @@ const organizationSchema = {
   email: site.email,
   slogan: site.tagline,
   sameAs: socials.map((social) => social.href),
-  knowsAbout: services.map((service) => service.title),
 };
 
 export const metadata: Metadata = {
@@ -46,20 +40,10 @@ export const metadata: Metadata = {
       { url: "/favicon-16x16.png", type: "image/png", sizes: "16x16" },
       { url: "/favicon-32x32.png", type: "image/png", sizes: "32x32" },
       { url: "/favicon-48x48.png", type: "image/png", sizes: "48x48" },
-      {
-        url: "/android-chrome-192x192.png",
-        type: "image/png",
-        sizes: "192x192",
-      },
-      {
-        url: "/android-chrome-512x512.png",
-        type: "image/png",
-        sizes: "512x512",
-      },
+      { url: "/android-chrome-192x192.png", type: "image/png", sizes: "192x192" },
+      { url: "/android-chrome-512x512.png", type: "image/png", sizes: "512x512" },
     ],
-    apple: [
-      { url: "/apple-touch-icon.png", type: "image/png", sizes: "180x180" },
-    ],
+    apple: [{ url: "/apple-touch-icon.png", type: "image/png", sizes: "180x180" }],
   },
   verification: { google: "31nN3PoCaV0Z6pbEZig8b8qXPRwZW1nt69jdkK46t6I" },
   keywords: [
@@ -103,7 +87,10 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${satoshi.variable} ${montserrat.variable}`}>
+    <html
+      lang="en"
+      className={`${satoshi.variable} ${montserrat.variable}`}
+    >
       <head>
         <meta
           name="viewport"
@@ -111,13 +98,11 @@ export default function RootLayout({
         />
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{
-            __html: JSON.stringify(organizationSchema),
-          }}
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(organizationSchema) }}
         />
       </head>
       <body className="bg-void text-text antialiased">
-        <Providers>{children}</Providers>
+        {children}
       </body>
     </html>
   );

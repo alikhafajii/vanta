@@ -4,16 +4,21 @@
  * Framework-free engine; `EclipseAscii.tsx` owns the React lifecycle.
  *
  * Pipeline
- *  1. layout()  (on resize only): rasterise the logo into the character grid at
- *     4×4 supersampling, then precompute everything per cell that does not
- *     depend on time — coverage, stroke orientation glyph, which cells are the
- *     void disc, polar coords around the ring, and the order in which the
- *     strokes draw themselves (a BFS outward from the tip of the V).
+ *  1. layout()  (on resize only): rasterise the logo into the character grid
+ *     at 4×8 samples per cell, then precompute everything that does not depend
+ *     on time:
+ *       - each stroke cell takes its glyph from the stroke's direction
+ *         (structure tensor) and, for near-horizontal strokes, its vertical
+ *         position in the cell (‾ - _), so arcs step smoothly; cells deep
+ *         inside a thick band get a dim hatch;
+ *       - per-quadrant coverage, so the glow hugs the strokes;
+ *       - the void disc, polar coords around the ring, and the order in which
+ *         the strokes draw themselves (BFS outward from the tip of the V).
  *  2. frame(t)  (every frame): cheap per-cell maths only, then one drawImage
  *     per lit cell from a pre-rendered glyph atlas. No fillText per frame.
- *  3. Glow: one pixel per cell into a cols×rows canvas that CSS stretches and
- *     blurs on the GPU (filter + mix-blend-mode: screen). Works in Safari,
- *     unlike CanvasRenderingContext2D.filter.
+ *  3. Glow: a light map at 2× the grid resolution that CSS stretches and blurs
+ *     on the GPU (filter + mix-blend-mode: screen). Works in Safari, unlike
+ *     CanvasRenderingContext2D.filter.
  */
 
 /* ------------------------------------------------------------------ */
@@ -21,34 +26,40 @@
 /* ------------------------------------------------------------------ */
 const CROP = { x: 58, y: 212, w: 646, h: 292 }; // mark bbox + small margin
 const RING = { cx: 383 - CROP.x, cy: 341 - CROP.y, r: 118 }; // mid-band radius
+const WING_Y = 370 - CROP.y;
 
-/* Glyph set. Index 0 is "empty" and never drawn. */
-const GLYPHS = " .,:;-=+*#%@|/\\~01<>";
+const FONT_FAMILY = "EclipseMono";
+const FONT_STACK = `"${FONT_FAMILY}", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+
+/* Glyph set. Index 0 is "empty" and never drawn. Must stay inside the font subset. */
+const GLYPHS = " .,:;-=+*#%@|/\\~01<>_()'`^v\u203E";
 const G = Object.fromEntries([...GLYPHS].map((c, i) => [c, i])) as Record<string, number>;
 const ORIENTED = [G["-"], G["/"], G["|"], G["\\"]];
-const DENSE = [G["="], G["+"], G["*"], G["#"], G["%"], G["@"]];
 const SCRAMBLE = [G["0"], G["1"], G["<"], G[">"], G["/"], G["\\"], G["+"], G["*"]];
 const LEVELS = 24;
-const SUPER = 4;
+const SX = 4; // samples per cell, horizontal
+const SY = 8; // samples per cell, vertical (cells are ~1:1.8)
+const NS = SX * SY;
 
 /* Timeline (seconds). */
 const T_SHOCK = 0.1; // dust reveal wave leaves the disc
 const T_TRACE = 0.55; // strokes start drawing from the V tip
 const D_TRACE = 1.7;
-const T_CORONA = 1.9;
-const D_CORONA = 1.2;
-const T_SETTLED = 3.4; // intro done; travelling light band begins
+const T_IGNITE = T_TRACE + D_TRACE / 1.06; // trace completes: flash + corona
+const T_SETTLED = T_IGNITE + 1.4; // travelling light band begins
 const BAND_PERIOD = 3.6;
 
-// Cell kinds (0 = unset during layout).
 const KIND_STROKE = 1;
 const KIND_VOID = 2;
 const KIND_SPACE = 3;
+
+const MAX_PULSES = 4;
 
 export type EclipseOptions = {
   canvas: HTMLCanvasElement;
   glow: HTMLCanvasElement;
   src: string;
+  fontUrl: string;
   reducedMotion: boolean;
 };
 
@@ -56,6 +67,10 @@ export type EclipseEngine = {
   ready: Promise<void>;
   resize(width: number, height: number, dpr: number): void;
   setPointer(x: number | null, y?: number): void;
+  /** Send a pulse from a point (CSS px): a ripple, and light along the strokes. */
+  pulse(x: number, y: number): void;
+  /** 0 = hero fully in view, 1 = scrolled past. */
+  setScroll(progress: number): void;
   setReducedMotion(reduced: boolean): void;
   /** Render one frame at time `t` (seconds). Returns ms spent. */
   frame(t: number): number;
@@ -63,6 +78,8 @@ export type EclipseEngine = {
   coarsen(factor: number): void;
   destroy(): void;
 };
+
+type Pulse = { t0: number; x: number; y: number; dist: Int32Array | null };
 
 /* ------------------------------------------------------------------ */
 /* Small math helpers                                                  */
@@ -99,10 +116,28 @@ function orientationGlyph(dx: number, dy: number) {
   return ORIENTED[bin];
 }
 
+/**
+ * Glyph for a stroke running along (dx, dy), screen space. Near-horizontal
+ * strokes use their vertical position in the cell to pick ‾, - or _, so
+ * arcs step smoothly (the classic _.-‾‾-._ curve); steeper ones bin
+ * to / | \ .
+ */
+function strokeGlyph(dx: number, dy: number, centroid: number) {
+  let phi = (Math.atan2(-dy, dx) * 180) / Math.PI; // y-up visual angle
+  if (phi < 0) phi += 180;
+  if (phi < 34 || phi > 146) return centroid < 0.36 ? G["‾"] : centroid > 0.64 ? G["_"] : G["-"];
+  if (phi < 68) return G["/"];
+  if (phi > 112) return G["\\"];
+  return G["|"];
+}
+
+/** Pack white with alpha 0..255 into a little-endian RGBA pixel. */
+const whiteAlpha = (a: number) => ((a << 24) | 0xffffff) >>> 0;
+
 /* ------------------------------------------------------------------ */
 /* Engine                                                              */
 /* ------------------------------------------------------------------ */
-export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptions): EclipseEngine {
+export function createEclipse({ canvas, glow, src, fontUrl, reducedMotion }: EclipseOptions): EclipseEngine {
   const ctx = canvas.getContext("2d", { alpha: false });
   const glowCtx = glow.getContext("2d");
   if (!ctx || !glowCtx) throw new Error("2D canvas unavailable");
@@ -110,9 +145,21 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
   const image = new Image();
   image.decoding = "async";
   image.src = src;
+
+  // The font is a nicety: if it fails, the system monospace stack takes over.
+  const fontReady =
+    typeof FontFace === "undefined"
+      ? Promise.resolve()
+      : new FontFace(FONT_FAMILY, `url(${fontUrl})`).load().then(
+          (face) => {
+            document.fonts.add(face);
+          },
+          () => undefined,
+        );
+
   let loaded = false;
   let destroyed = false;
-  const ready = image.decode().then(() => {
+  const ready = Promise.all([image.decode(), fontReady]).then(() => {
     loaded = true;
     if (!destroyed) layout();
   });
@@ -129,11 +176,16 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
   let cw = 0; // device px per cell
   let ch = 0;
   let atlas: HTMLCanvasElement | null = null;
+  let ringX = 0;
+  let ringY = 0;
+  let ringR = 1;
 
   // Per-cell static fields
   let kind = new Uint8Array(0);
   let cov = new Float32Array(0);
-  let edgeGlyph = new Uint8Array(0); // 0 = no stable orientation
+  let shape = new Uint8Array(0); // stroke glyph (matched or hatch)
+  let fill = new Uint8Array(0); // 1 = deep inside a thick band
+  let quad = new Float32Array(0); // 4 per cell: TL, TR, BL, BR coverage, max-normalised
   let radialGlyph = new Uint8Array(0);
   let trace = new Float32Array(0); // 0..1 draw order along strokes
   let rn = new Float32Array(0); // distance from ring centre / ring radius
@@ -147,9 +199,18 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
   let glowImage: ImageData | null = null;
   let glowPixels = new Uint32Array(0);
 
+  // Live state
   let pointerX: number | null = null; // device px
   let pointerY = 0;
   let pointerEase = 0;
+  let scroll = 0;
+  let scrollEase = 0;
+  let lastT = 0;
+  let drift = 0; // accumulated orbital rotation
+  let inflow = 0; // accumulated inward flow (ring radii), driven by scroll
+  let pulses: Pulse[] = [];
+
+  const fontPx = () => Math.round(ch * 0.8);
 
   function buildAtlas() {
     atlas = document.createElement("canvas");
@@ -157,7 +218,7 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
     atlas.height = LEVELS * ch;
     const a = atlas.getContext("2d");
     if (!a) return;
-    a.font = `${Math.round(ch * 0.8)}px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace`;
+    a.font = `${fontPx()}px ${FONT_STACK}`;
     a.textAlign = "center";
     a.textBaseline = "middle";
     for (let l = 1; l < LEVELS; l++) {
@@ -174,7 +235,7 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
   function layout() {
     if (!loaded || cssW === 0 || cssH === 0) return;
 
-    // Cell size: ~8.5 CSS px wide on desktop, never below 6 on phones.
+    // Cell size: ~7 CSS px wide on desktop, never below 5 on phones.
     const cellW = Math.max(5, Math.min(8, cssW / 200)) * scale;
     cw = Math.max(4, Math.round(cellW * dpr));
     ch = Math.round(cw * 1.8);
@@ -186,48 +247,50 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
     rows = Math.ceil(devH / ch);
     const n = cols * rows;
 
-    glow.width = cols;
-    glow.height = rows;
+    glow.width = cols * 2;
+    glow.height = rows * 2;
     glow.style.width = `${(cols * cw) / dpr}px`;
     glow.style.height = `${(rows * ch) / dpr}px`;
-    glow.style.filter = `blur(${((cw / dpr) * 1.4).toFixed(1)}px)`;
-    glowImage = glowCtx!.createImageData(cols, rows);
+    glow.style.filter = `blur(${((cw / dpr) * 0.9).toFixed(1)}px)`;
+    glowImage = glowCtx!.createImageData(cols * 2, rows * 2);
     glowPixels = new Uint32Array(glowImage.data.buffer);
 
     buildAtlas();
 
     // ---- Place the mark (device px). Leave headroom for the corona. ----
+    const portrait = devW < devH;
     const aspect = CROP.w / CROP.h;
-    const markW = Math.min(devW * (devW < devH ? 0.94 : 0.8), devH * 0.5 * aspect);
+    const markW = Math.min(devW * (portrait ? 0.94 : 0.8), devH * 0.5 * aspect);
     const markH = markW / aspect;
     const markX = (devW - markW) / 2;
-    const markY = devH * 0.56 - markH / 2;
+    const markY = devH * (portrait ? 0.5 : 0.56) - markH / 2;
     const k = markW / CROP.w; // device px per source px
-    const ringX = markX + RING.cx * k;
-    const ringY = markY + RING.cy * k;
-    const ringR = RING.r * k;
-    const wingY = markY + (370 - CROP.y) * k;
+    ringX = markX + RING.cx * k;
+    ringY = markY + RING.cy * k;
+    ringR = RING.r * k;
+    const wingY = markY + WING_Y * k;
 
-    // ---- Rasterise at SUPER×SUPER per cell ----
-    const sw = cols * SUPER;
-    const sh = rows * SUPER;
+    // ---- Rasterise at SX×SY per cell ----
+    const sw = cols * SX;
+    const sh = rows * SY;
     const sample = document.createElement("canvas");
     sample.width = sw;
     sample.height = sh;
     const sctx = sample.getContext("2d", { willReadFrequently: true });
     if (!sctx) return;
-    const sx = SUPER / cw;
-    const sy = SUPER / ch;
+    const sx = SX / cw;
+    const sy = SY / ch;
     sctx.drawImage(image, CROP.x, CROP.y, CROP.w, CROP.h, markX * sx, markY * sy, markW * sx, markH * sy);
     const rgba = sctx.getImageData(0, 0, sw, sh).data;
     const alpha = new Float32Array(sw * sh);
     for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3] / 255;
-    const A = (x: number, y: number) =>
-      x < 0 || y < 0 || x >= sw || y >= sh ? 0 : alpha[y * sw + x];
+    const A = (x: number, y: number) => (x < 0 || y < 0 || x >= sw || y >= sh ? 0 : alpha[y * sw + x]);
 
     kind = new Uint8Array(n);
     cov = new Float32Array(n);
-    edgeGlyph = new Uint8Array(n);
+    shape = new Uint8Array(n);
+    fill = new Uint8Array(n);
+    quad = new Float32Array(n * 4);
     radialGlyph = new Uint8Array(n);
     trace = new Float32Array(n);
     rn = new Float32Array(n);
@@ -237,68 +300,78 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
     glyphOut = new Uint8Array(n);
     levelOut = new Uint8Array(n);
 
-    // Physical size of one supersample pixel, for isotropic gradients.
-    const px = cw / SUPER;
-    const py = ch / SUPER;
-
-    // Gradients once over the whole supersampled image (physical units).
-    const gxs = new Float32Array(sw * sh);
-    const gys = new Float32Array(sw * sh);
-    for (let Y = 0; Y < sh; Y++) {
-      for (let X = 0; X < sw; X++) {
-        gxs[Y * sw + X] = (A(X + 1, Y) - A(X - 1, Y)) / (2 * px);
-        gys[Y * sw + X] = (A(X, Y + 1) - A(X, Y - 1)) / (2 * py);
-      }
-    }
-    // Tensor window reaches ~1.5 cells out, so cells deep inside a thick band
-    // still "see" both of its edges and get the band's direction.
-    const reach = Math.round(SUPER * 1.5);
-    const sigma2 = 2 * (reach * 0.6) ** 2;
+    // Physical size of one sample, for isotropic gradients.
+    const px = cw / SX;
+    const py = ch / SY;
+    const reachX = Math.round(SX * 1.5);
+    const reachY = Math.round(SY * 1.5);
+    const block = new Float32Array(NS);
 
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
         const i = y * cols + x;
         let sum = 0;
         let max = 0;
-        for (let v = 0; v < SUPER; v++) {
-          for (let u = 0; u < SUPER; u++) {
-            const a = alpha[(y * SUPER + v) * sw + x * SUPER + u];
+        let q0 = 0;
+        let q1 = 0;
+        let q2 = 0;
+        let q3 = 0;
+        for (let v = 0; v < SY; v++) {
+          for (let u = 0; u < SX; u++) {
+            const a = alpha[(y * SY + v) * sw + x * SX + u];
+            block[v * SX + u] = a;
             sum += a;
             if (a > max) max = a;
+            const left = u < SX / 2;
+            if (v < SY / 2) {
+              if (left) q0 += a;
+              else q1 += a;
+            } else if (left) q2 += a;
+            else q3 += a;
           }
         }
-        const c = sum / (SUPER * SUPER);
+        const c = sum / NS;
         cov[i] = c;
+        const qm = Math.max(q0, q1, q2, q3) || 1;
+        quad[i * 4] = q0 / qm;
+        quad[i * 4 + 1] = q1 / qm;
+        quad[i * 4 + 2] = q2 / qm;
+        quad[i * 4 + 3] = q3 / qm;
 
         if (max > 0.3) {
           kind[i] = KIND_STROKE;
-          const cx = x * SUPER + SUPER / 2;
-          const cy = y * SUPER + SUPER / 2;
+          fill[i] = c > 0.85 ? 1 : 0; // deep inside a thick band: dim hatch
+          // Stroke direction from a structure tensor over ~1.5 cells around the
+          // cell, so even cells inside a thick band know the band's direction.
           let jxx = 0;
           let jyy = 0;
           let jxy = 0;
-          for (let v = -reach; v < reach; v++) {
+          const cx = x * SX + SX / 2;
+          const cy = y * SY + SY / 2;
+          for (let v = -reachY; v < reachY; v++) {
             const Y = Math.floor(cy + v);
-            if (Y < 0 || Y >= sh) continue;
-            for (let u = -reach; u < reach; u++) {
+            for (let u = -reachX; u < reachX; u++) {
               const X = Math.floor(cx + u);
-              if (X < 0 || X >= sw) continue;
-              const w = Math.exp(-(u * u + v * v) / sigma2);
-              const gx = gxs[Y * sw + X];
-              const gy = gys[Y * sw + X];
+              const w = Math.exp(-((u / SX) ** 2 + (v / SY) ** 2) * 1.4);
+              const gx = (A(X + 1, Y) - A(X - 1, Y)) / (2 * px);
+              const gy = (A(X, Y + 1) - A(X, Y - 1)) / (2 * py);
               jxx += w * gx * gx;
               jyy += w * gy * gy;
               jxy += w * gx * gy;
             }
           }
-          const tr = jxx + jyy;
-          if (tr > 1e-9) {
-            const coherence = Math.sqrt((jxx - jyy) ** 2 + 4 * jxy * jxy) / tr;
-            if (coherence > 0.3) {
-              // Dominant gradient direction; the stroke runs perpendicular to it.
-              const theta = 0.5 * Math.atan2(2 * jxy, jxx - jyy);
-              edgeGlyph[i] = orientationGlyph(-Math.sin(theta), Math.cos(theta));
-            }
+          let centroid = 0; // vertical ink position inside the cell, 0 top .. 1 bottom
+          for (let v = 0; v < SY; v++) {
+            let row = 0;
+            for (let u = 0; u < SX; u++) row += block[v * SX + u];
+            centroid += row * (v + 0.5);
+          }
+          centroid /= sum * SY || 1;
+          if (jxx + jyy < 1e-9) {
+            shape[i] = G["="];
+          } else {
+            const theta = 0.5 * Math.atan2(2 * jxy, jxx - jyy);
+            shape[i] = strokeGlyph(-Math.sin(theta), Math.cos(theta), fill[i] ? 0.5 : centroid);
           }
         }
 
@@ -353,69 +426,121 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
         }
       }
     }
-    const dist = new Int32Array(n).fill(-1);
+    const dist = strokeDistances(tip);
     let maxDist = 1;
-    if (tip >= 0) {
-      head = 0;
-      tail = 0;
-      dist[tip] = 0;
-      queue[tail++] = tip;
-      while (head < tail) {
-        const i = queue[head++];
-        const x = i % cols;
-        const y = (i - x) / cols;
-        for (let v = -1; v <= 1; v++) {
-          for (let u = -1; u <= 1; u++) {
-            const X = x + u;
-            const Y = y + v;
-            if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
-            const j = Y * cols + X;
-            if (dist[j] >= 0 || kind[j] !== KIND_STROKE) continue;
-            dist[j] = dist[i] + 1;
-            if (dist[j] > maxDist) maxDist = dist[j];
-            queue[tail++] = j;
-          }
-        }
-      }
-    }
+    for (let i = 0; i < n; i++) if (dist[i] > maxDist) maxDist = dist[i];
     for (let i = 0; i < n; i++) {
       if (kind[i] === KIND_STROKE) trace[i] = dist[i] >= 0 ? dist[i] / maxDist : 1;
     }
+
+    // Pulses hold distance maps for the old grid.
+    pulses = [];
+  }
+
+  /** Geodesic distance (in cells) along strokes from `start`; -1 where unreachable. */
+  function strokeDistances(start: number) {
+    const n = cols * rows;
+    const dist = new Int32Array(n).fill(-1);
+    if (start < 0) return dist;
+    const queue = new Int32Array(n);
+    let head = 0;
+    let tail = 0;
+    dist[start] = 0;
+    queue[tail++] = start;
+    while (head < tail) {
+      const i = queue[head++];
+      const x = i % cols;
+      const y = (i - x) / cols;
+      for (let v = -1; v <= 1; v++) {
+        for (let u = -1; u <= 1; u++) {
+          const X = x + u;
+          const Y = y + v;
+          if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+          const j = Y * cols + X;
+          if (dist[j] >= 0 || kind[j] !== KIND_STROKE) continue;
+          dist[j] = dist[i] + 1;
+          queue[tail++] = j;
+        }
+      }
+    }
+    return dist;
   }
 
   function frame(t: number) {
     const start = performance.now();
     if (!loaded || !atlas || cols === 0) return 0;
     const time = reduced ? T_SETTLED + 2.2 : t;
+    const dt = reduced ? 0 : Math.max(0, Math.min(0.1, t - lastT));
+    lastT = t;
+
+    // Scroll: eased so wheel steps don't stutter.
+    scrollEase += (scroll - scrollEase) * (reduced ? 1 : 0.12);
+    const sp = reduced ? 0 : scrollEase;
+    drift += dt * 0.055 * (1 + 6 * sp);
+    inflow += dt * sp * 0.9;
+    const dim = 1 - 0.7 * sp;
 
     const shock = easeOut(clamp01((time - T_SHOCK) / 1.5)) * 4.2; // in ring radii
     const traceHead = ((time - T_TRACE) / D_TRACE) * 1.06;
-    const corona = smooth(clamp01((time - T_CORONA) / D_CORONA));
+
+    // Ignition: the moment the strokes close. Flash, corona overshoot, pulse.
+    const ig = time - T_IGNITE;
+    const flash = ig > 0 && !reduced ? Math.exp(-ig * 3.2) : 0;
+    const corona = ig > 0 ? smooth(clamp01(ig / 0.7)) * (1 + 0.7 * flash) : 0;
+    const igRing = ig > 0 && ig < 1.8 && !reduced ? ig * 2.6 : -9; // ring radii
+    const igRingFade = 1 - clamp01(ig / 1.8);
+    const igBand = ig > 0 && ig < 1.2 && !reduced ? ig * 1.15 : -9;
+
     const settled = time >= T_SETTLED && !reduced;
     const bandPos = settled ? (((time - T_SETTLED) / BAND_PERIOD) % 1) * 1.3 - 0.15 : -9;
-    const drift = time * 0.055;
     const flicker = Math.floor(time * 7);
 
     // Pointer influence fades in/out so leaving the hero doesn't snap.
     pointerEase += ((pointerX === null || reduced ? 0 : 1) - pointerEase) * 0.12;
-    const pr = 10 * cw;
+    const pr = 12 * cw;
     const pr2 = pr * pr;
 
+    // Live pulses.
+    if (pulses.length) pulses = pulses.filter((p) => t - p.t0 < 2.6);
+    const pulseCount = reduced ? 0 : pulses.length;
+
     const n = cols * rows;
+    const gw = cols * 2;
     for (let i = 0; i < n; i++) {
       let g = 0;
       let level = 0;
       let light = 0;
       const k = kind[i];
       const s = seed[i];
+      const x = i % cols;
+      const y = (i - x) / cols;
+      const cxp = (x + 0.5) * cw;
+      const cyp = (y + 0.5) * ch;
 
       let near = 0;
+      let ptrDx = 0;
+      let ptrDy = 0;
       if (pointerEase > 0.01 && pointerX !== null) {
-        const x = i % cols;
-        const dx = (x + 0.5) * cw - pointerX;
-        const dy = ((i - x) / cols + 0.5) * ch - pointerY;
-        const d2 = dx * dx + dy * dy;
+        ptrDx = cxp - pointerX;
+        ptrDy = cyp - pointerY;
+        const d2 = ptrDx * ptrDx + ptrDy * ptrDy;
         if (d2 < pr2) near = (1 - Math.sqrt(d2) / pr) * pointerEase;
+      }
+
+      // Pulse ripples (all cells) and pulses running along the strokes.
+      let ripple = 0;
+      let strokePulse = 0;
+      for (let p = 0; p < pulseCount; p++) {
+        const pulse = pulses[p];
+        const age = t - pulse.t0;
+        const dx = (cxp - pulse.x) / cw;
+        const dy = (cyp - pulse.y) / cw;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        ripple += Math.exp(-(((d - age * 75) / 2.4) ** 2)) * Math.max(0, 1 - age / 1.6);
+        if (k === KIND_STROKE && pulse.dist && pulse.dist[i] >= 0) {
+          const front = age * 55; // cells per second along the stroke
+          strokePulse += Math.exp(-(((pulse.dist[i] - front) / 3) ** 2)) * Math.exp(-age * 0.9);
+        }
       }
 
       if (k === KIND_STROKE) {
@@ -427,59 +552,78 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
             level = 1;
             light = 1;
           } else {
-            const e = edgeGlyph[i];
             const band = Math.exp(-(((trace[i] - bandPos) / 0.05) ** 2));
-            // Line art: the stroke's own direction. Only orientation-less
-            // blobs (joints, the V tip) fall back to density glyphs.
-            g = e ? (band > 0.55 && e === G["-"] ? G["="] : e) : DENSE[Math.min(5, (c * 5) | 0)];
+            const igb = Math.exp(-(((trace[i] - igBand) / 0.07) ** 2));
+            const hot = Math.min(1, band + igb + strokePulse);
             const settle = clamp01(age * 6); // head cools into the line
-            level = 0.5 + 0.45 * c + 0.06 * Math.sin(time * 2.1 + s * 30) + band * 0.5 + (1 - settle) * 0.3;
-            light = band * 0.7 + (1 - settle) * 0.5;
+            if (fill[i]) {
+              // Band interior: subdued hatch so the edges carry the shape.
+              g = hot > 0.55 ? G["="] : shape[i];
+              level = 0.3 + 0.05 * Math.sin(time * 2.1 + s * 30) + hot * 0.6 + flash * 0.5 + (1 - settle) * 0.3;
+              light = hot * 0.45 + flash * 0.6 + (1 - settle) * 0.4;
+            } else {
+              g = hot > 0.6 && shape[i] === G["-"] ? G["="] : shape[i];
+              level = 0.62 + 0.3 * c + 0.06 * Math.sin(time * 2.1 + s * 30) + hot * 0.5 + flash * 0.6 + (1 - settle) * 0.3;
+              light = hot * 0.85 + flash * 0.9 + (1 - settle) * 0.5;
+            }
           }
           if (near > 0) {
-            level += near * 0.4;
-            light += near * 0.5;
+            level += near * 0.35;
+            light += near * 0.6;
           }
         }
       } else if (k === KIND_SPACE) {
-        const r = rn[i];
-        if (r <= shock + 0.04) {
-          // Shock front: a thin bright ring passing outward.
-          const front = shock < 4.1 ? Math.exp(-(((r - shock) / 0.07) ** 2)) : 0;
+        let r = rn[i];
+        let a = ang[i];
+        // Gravity lens around the pointer: sample the field from further out,
+        // so dust appears drawn toward the cursor.
+        if (near > 0 && pointerX !== null) {
+          const pull = 1 + near * near * 0.9;
+          const wx = pointerX + ptrDx * pull - ringX;
+          const wy = pointerY + ptrDy * pull - ringY;
+          r = Math.hypot(wx, wy) / ringR;
+          a = Math.atan2(wy, wx);
+        }
+
+        const rr = rn[i];
+        if (rr <= shock + 0.04) {
+          // Shock fronts: the reveal wave, then the ignition ring.
+          const front = shock < 4.1 ? Math.exp(-(((rr - shock) / 0.07) ** 2)) : 0;
+          const igFront = igRing > 0 ? Math.exp(-(((rr - igRing) / 0.05) ** 2)) * igRingFade : 0;
 
           // Corona: streamers radiating from the ring, quiet below the wings.
           let co = 0;
-          if (corona > 0 && r < 3) {
-            const a = ang[i];
-            // Streamers: sharp angular peaks whose length varies with angle.
+          const reach = 1 + 0.8 * sp;
+          if (corona > 0 && rr < 3 * reach) {
             const w1 = Math.sin(a * 17 + 2 * Math.sin(a * 3 + time * 0.3) + time * 0.15);
             const w2 = Math.sin(a * 9 - time * 0.25 + 1.3);
             const rays = Math.max(0, 0.6 * w1 + 0.4 * w2) ** 3;
-            const length = 0.3 + 1.1 * rays;
-            const fall = clamp01(1 - (r - 1) / length) ** 2;
-            const halo = 0.22 * Math.exp(-(r - 1) * 9); // tight rim hugging the ring
+            const length = (0.3 + 1.1 * rays) * reach;
+            const fall = clamp01(1 - (rr - 1) / length) ** 2;
+            const halo = 0.22 * Math.exp(-(rr - 1) * 9); // tight rim hugging the ring
             co = corona * ((0.2 + 0.8 * rays) * fall + halo) * Math.exp(-below[i] * 5);
             // Pulses travel outward along each streamer.
-            co *= 0.6 + 0.4 * Math.sin(r * 16 - time * 2.6 + a * 2);
+            co *= 0.6 + 0.4 * Math.sin(rr * 16 - time * 2.6 + a * 2);
           }
 
           if (co > 0.07) {
             // Particles, not bars: oriented glyphs only right at the rim, and
             // dithered so they scintillate rather than stand as columns.
             const lit = hash(i, Math.floor(time * 6 + s * 6)) < co * 1.6;
-            g = co > 0.42 && r < 1.35 && lit ? radialGlyph[i] : co > 0.3 && lit ? G["+"] : co > 0.15 ? G[":"] : G["."];
+            g = co > 0.42 && rr < 1.35 && lit ? radialGlyph[i] : co > 0.3 && lit ? G["+"] : co > 0.15 ? G[":"] : G["."];
             level = 0.16 + co * 1.05;
             light = co > 0.5 ? (co - 0.5) * 0.8 : 0;
           } else {
             // Dust lanes orbiting the void: stretched along the orbit, thin
-            // across it; inner lanes turn faster (Keplerian-ish). Thins out
-            // toward the edges so copy can sit on top.
-            const orbit = ang[i] - drift / (r * Math.sqrt(r) + 0.2);
-            const nz = noise(orbit * r * 1.6 + 40, r * 10);
+            // across it; inner lanes turn faster (Keplerian-ish). Scroll pours
+            // them inward. Thins toward the edges so copy can sit on top.
+            const rs = r + inflow;
+            const orbit = a - drift / (r * Math.sqrt(r) + 0.2);
+            const nz = noise(orbit * rs * 1.6 + 40, rs * 10);
             const fade = clamp01(1.25 - r / 3.6);
             if (nz > 0.86 - fade * 0.12) {
               g = nz > 0.88 ? G[":"] : s < 0.5 ? G["."] : G[","];
-              level = (0.06 + (nz - 0.74) * 0.8) * (0.5 + 0.5 * fade);
+              level = (0.06 + (nz - 0.74) * 0.8) * (0.5 + 0.5 * fade) + near * 0.25;
             }
             // Rare twinkles.
             if (s > 0.993) {
@@ -492,23 +636,48 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
             }
           }
 
-          if (front > 0.05) {
-            g = front > 0.6 ? G["="] : G["-"];
-            level = Math.max(level, 0.25 + front * 0.6);
+          const wave = Math.max(front, igFront);
+          if (wave > 0.05) {
+            g = wave > 0.6 ? G["="] : G["-"];
+            level = Math.max(level, 0.25 + wave * 0.65);
+            light = Math.max(light, igFront * 0.5);
           }
 
-          if (near > 0.05) {
-            if (hash(i, flicker) < near * 0.9) g = SCRAMBLE[(hash(flicker, i) * SCRAMBLE.length) | 0];
-            if (g) level += near * 0.55;
+          if (near > 0.05 && g && hash(i, flicker) < near * 0.45) {
+            g = SCRAMBLE[(hash(flicker, i) * SCRAMBLE.length) | 0];
+            level += near * 0.4;
           }
         }
       }
       // KIND_VOID stays empty: the disc is the void.
 
+      if (ripple > 0.08 && k !== KIND_VOID) {
+        if (k === KIND_SPACE) g = ripple > 0.5 ? radialGlyph[i] : G[":"];
+        if (g) {
+          level = Math.max(level, 0.2 + ripple * 0.7);
+          light = Math.max(light, ripple * 0.35);
+        }
+      }
+
+      level *= dim;
       glyphOut[i] = g;
       levelOut[i] = g ? Math.max(1, Math.min(LEVELS - 1, Math.round(clamp01(level) * (LEVELS - 1)))) : 0;
-      const la = Math.round(clamp01(light) * 255);
-      glowPixels[i] = la ? ((la << 24) | 0xffffff) >>> 0 : 0;
+
+      // Glow at 2× grid resolution; strokes light only the quadrants they fill.
+      const l = g ? clamp01(light * dim) * 255 : 0;
+      const o = y * 2 * gw + x * 2;
+      if (l < 1) {
+        glowPixels[o] = glowPixels[o + 1] = glowPixels[o + gw] = glowPixels[o + gw + 1] = 0;
+      } else if (k === KIND_STROKE) {
+        const qi = i * 4;
+        glowPixels[o] = whiteAlpha(l * quad[qi]);
+        glowPixels[o + 1] = whiteAlpha(l * quad[qi + 1]);
+        glowPixels[o + gw] = whiteAlpha(l * quad[qi + 2]);
+        glowPixels[o + gw + 1] = whiteAlpha(l * quad[qi + 3]);
+      } else {
+        const px = whiteAlpha(l);
+        glowPixels[o] = glowPixels[o + 1] = glowPixels[o + gw] = glowPixels[o + gw + 1] = px;
+      }
     }
 
     // ---- Draw ----
@@ -543,6 +712,36 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
       pointerX = x * dpr;
       pointerY = y * dpr;
     },
+    pulse(x, y) {
+      if (reduced || !loaded || cols === 0) return;
+      const px = x * dpr;
+      const py = y * dpr;
+      // Nearest stroke cell within reach seeds a pulse that runs along the mark.
+      const cx = Math.floor(px / cw);
+      const cy = Math.floor(py / ch);
+      let best = -1;
+      let bestD = Infinity;
+      const R = 14;
+      for (let v = -R; v <= R; v++) {
+        for (let u = -R; u <= R; u++) {
+          const X = cx + u;
+          const Y = cy + v;
+          if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+          const j = Y * cols + X;
+          if (kind[j] !== KIND_STROKE) continue;
+          const d = (u * cw) ** 2 + (v * ch) ** 2;
+          if (d < bestD) {
+            bestD = d;
+            best = j;
+          }
+        }
+      }
+      if (pulses.length >= MAX_PULSES) pulses.shift();
+      pulses.push({ t0: lastT, x: px, y: py, dist: best >= 0 ? strokeDistances(best) : null });
+    },
+    setScroll(progress) {
+      scroll = clamp01(progress);
+    },
     setReducedMotion(value) {
       reduced = value;
     },
@@ -554,6 +753,7 @@ export function createEclipse({ canvas, glow, src, reducedMotion }: EclipseOptio
     destroy() {
       destroyed = true;
       atlas = null;
+      pulses = [];
     },
   };
 }

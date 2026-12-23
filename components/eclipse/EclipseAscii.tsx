@@ -9,6 +9,8 @@ type EclipseAsciiProps = {
   className?: string;
   /** White-on-transparent mark to rasterise. */
   src?: string;
+  /** Monospace font for the glyphs (falls back to the system stack). */
+  fontUrl?: string;
 };
 
 /** Frame budget before the grid is coarsened once (ms of engine work). */
@@ -18,8 +20,14 @@ const SLOW_FRAME_MS = 9;
  * The VANTA mark as a living ASCII eclipse. Fills its parent; give the parent
  * a size. Pauses off-screen, honours prefers-reduced-motion (renders one
  * settled frame), and coarsens its grid once if a device can't keep up.
+ * Click or tap sends a pulse; scrolling the hero away pours the dust inward.
  */
-export function EclipseAscii({ label, className = "", src = "/brand/newlg.webp" }: EclipseAsciiProps) {
+export function EclipseAscii({
+  label,
+  className = "",
+  src = "/brand/newlg.webp",
+  fontUrl = "/fonts/eclipse-mono.woff2",
+}: EclipseAsciiProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const glowRef = useRef<HTMLCanvasElement>(null);
@@ -31,7 +39,7 @@ export function EclipseAscii({ label, className = "", src = "/brand/newlg.webp" 
     if (!wrap || !canvas || !glow) return;
 
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const engine = createEclipse({ canvas, glow, src, reducedMotion: motion.matches });
+    const engine = createEclipse({ canvas, glow, src, fontUrl, reducedMotion: motion.matches });
 
     let raf = 0;
     let visible = true;
@@ -95,8 +103,19 @@ export function EclipseAscii({ label, className = "", src = "/brand/newlg.webp" 
       engine.setPointer(event.clientX - rect.left, event.clientY - rect.top);
     };
     const onLeave = () => engine.setPointer(null);
+    const onDown = (event: PointerEvent) => {
+      const rect = wrap.getBoundingClientRect();
+      engine.pulse(event.clientX - rect.left, event.clientY - rect.top);
+    };
+    const onScroll = () => {
+      const rect = wrap.getBoundingClientRect();
+      engine.setScroll(rect.height ? -rect.top / rect.height : 0);
+    };
     wrap.addEventListener("pointermove", onMove);
     wrap.addEventListener("pointerleave", onLeave);
+    wrap.addEventListener("pointerdown", onDown);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
 
     const onMotionChange = () => {
       engine.setReducedMotion(motion.matches);
@@ -122,10 +141,12 @@ export function EclipseAscii({ label, className = "", src = "/brand/newlg.webp" 
       io.disconnect();
       wrap.removeEventListener("pointermove", onMove);
       wrap.removeEventListener("pointerleave", onLeave);
+      wrap.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("scroll", onScroll);
       motion.removeEventListener("change", onMotionChange);
       engine.destroy();
     };
-  }, [src]);
+  }, [src, fontUrl]);
 
   return (
     <div ref={wrapRef} role="img" aria-label={label} className={`relative overflow-hidden bg-black ${className}`}>

@@ -46,3 +46,13 @@ deliberately.
 React 19 (per prior project notes — not independently re-verified here).
 **Reversible:** Yes, but re-verify the React 19 reliability claim before
 reverting; it may no longer hold on a newer Motion/React patch.
+
+## 2026-12-23 — Darkroom redesign
+
+**Context:** Ali asked for a complete redesign, not the old site with a new hero.
+**Decision:** One bilingual page (`/en`, `/ar`), one family (Alexandria), a
+mono palette, and a single signature: client screenshots shown as ASCII
+negatives that develop into the real image. Motion, Lenis, OGL, three.js and
+the multi-step `/start-project` intake were removed (the `useInViewOnce` entry
+above no longer applies). The contact form asks for a reply channel as a
+fourth field: a three-field form would have left no way to answer.

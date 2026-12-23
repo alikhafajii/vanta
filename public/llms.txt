@@ -1,28 +1,25 @@
-# VANTA
+# Vanta
 
-> VANTA is a web studio in Lebanon making bespoke, bilingual (English and Arabic) websites for businesses that want to stand out.
+> Vanta is a web studio in Lebanon. We design and build websites for businesses, in English and Arabic, fast on a phone, with a private admin when the client needs one.
 
-VANTA designs and builds marketing websites end to end: design, bilingual EN/AR build with proper right-to-left layouts, a private admin so clients can edit their own content, search and speed, then launch and ongoing care.
+Founders: Ali Khafaji and Ali Amir Husseini, co-founders and developers.
 
-## Services
+## What we do
 
-- **Design**: art-directed sites built around the business, not a template.
-- **Bilingual build**: English and Arabic as equals, with right-to-left layouts.
-- **Your own admin**: clients edit products, photos and contacts themselves.
-- **Search & speed**: fast on mobile, structured for search engines and AI assistants, set up for WhatsApp enquiries.
-- **Launch & care**: domain, hosting, launch, and monthly maintenance.
+- Websites only: design, a bilingual English/Arabic build with proper right-to-left layouts, a client admin when needed, search setup, launch, and care after launch.
 
 ## Selected work
 
-- [UMB Insurance](https://www.umbrokerage.com): bilingual site for a Lebanese insurance broker.
-- [Ameen Ftouni](https://ameenftouni.com): editorial site and CMS for an economist.
-- [Eid Electric](https://www.electriceid.com): bilingual group site and product catalogue for two Lebanese factories.
+- [UMB Insurance](https://www.umbrokerage.com): bilingual site for a Lebanese insurance broker, 15 insurance lines.
+- [Eid Electric](https://www.electriceid.com): bilingual group site and client-edited product catalogue for two Lebanese factories.
+- [Ameen Ftouni](https://ameenftouni.com): editorial site and content system for an economist.
 - [EK Constructions](https://ekconstructionsau.com): site for a Sydney aluminium, glass and steel builder.
 
 ## Pages
 
-- [Home](https://www.vantadevs.com): studio overview, selected work, services, and origin story.
-- [Start a Project](https://www.vantadevs.com/start-project): guided intake to share what you're building.
+- [English](https://www.vantadevs.com/en)
+- [Arabic](https://www.vantadevs.com/ar)
+- Contact form: https://www.vantadevs.com/en#contact
 
 ## Contact
 

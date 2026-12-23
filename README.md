@@ -1,108 +1,50 @@
-# VΛNTΛ
+# Vanta
 
-**A creative digital studio — portfolio & marketing site.**
+Studio site for Vanta, a web studio in Lebanon. English and Arabic (RTL), one page plus a contact form that posts to Telegram.
 
-An editorial, near‑black design experience built to feel like a premium studio: huge typography, aggressive whitespace, smooth scrolling, and restrained motion. Typography and contrast do the work; the deep‑ultraviolet accent is used sparingly.
+**Live:** [vantadevs.com](https://www.vantadevs.com) · **Stack:** Next.js 16 · React 19 · TypeScript · Tailwind v4
 
-**Live:** [vantadevs.com](https://vantadevs.com) · **Stack:** Next.js 16 · React 19 · TypeScript · Tailwind v4 · Motion · Lenis
+## Design: Darkroom
 
----
+True black, one ink (`#f1f0eb`), one grey (`#8c8b86`), one rule colour (`#2b2b29`). Colour only appears when a client's screenshot develops.
 
-## Highlights
-
-- **Editorial design system** — CSS‑first design tokens (color, fluid type scale, easings) defined in [`app/globals.css`](app/globals.css) via Tailwind v4 `@theme`.
-- **Performance‑first** — above‑the‑fold reveals are pure CSS so the hero (LCP element) never waits on JS. Verified **LCP ~114 ms, CLS 0.00**, Lighthouse **100** Accessibility / Best Practices / SEO.
-- **RSC architecture** — server components by default; interactivity isolated to small client islands (smooth scroll, custom cursor, motion primitives).
-- **Smooth scroll & motion** — [Lenis](https://github.com/darkroomengineering/lenis) driven by its own rAF loop, with reveals via a native `IntersectionObserver` hook. Fully honors `prefers-reduced-motion`.
-- **Self‑hosted fonts** — Switzer, Instrument Serif, and JetBrains Mono subset to `woff2` and loaded with `next/font/local` (no layout shift, no external requests).
-- **SEO built in** — metadata, Open Graph / Twitter cards, and generated `robots.txt` + `sitemap.xml`.
-
-## Tech stack
-
-| Area          | Choice                               |
-| ------------- | ------------------------------------ |
-| Framework     | Next.js 16 (App Router, Turbopack)   |
-| UI            | React 19, TypeScript (strict)        |
-| Styling       | Tailwind CSS v4 (CSS‑first `@theme`) |
-| Animation     | `motion` (Framer Motion successor)   |
-| Smooth scroll | Lenis                                |
-| Utilities     | `clsx` + `tailwind-merge` (`cn()`)   |
+- **Hero**: the Vanta mark drawn in ASCII light (`components/eclipse`).
+- **Work**: each screenshot is shown as an ASCII negative (`components/darkroom`) that develops cell by cell into the real image: on hover or keyboard focus with a mouse, or as it reaches the middle of the screen on touch. Shadows develop first, as on paper. With reduced motion it switches instantly; without JS the plain screenshot shows.
+- **Type**: Alexandria, one family whose Latin and Arabic were drawn together.
 
 ## Getting started
 
-Requires **Node 20+** and **pnpm** (npm/yarn/bun work too).
-
 ```bash
 pnpm install
+cp .env.example .env.local   # Telegram + Upstash keys
 pnpm dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+`pnpm lint` and `pnpm build` are the gates; there is no test runner.
 
-### Scripts
-
-```bash
-pnpm dev      # start the dev server (Turbopack)
-pnpm build    # production build
-pnpm start    # serve the production build
-pnpm lint     # eslint
-```
-
-## Project structure
+## Structure
 
 ```
-app/
-  layout.tsx        # root layout: fonts, metadata, providers
-  page.tsx          # homepage composition
-  providers.tsx     # MotionConfig + smooth scroll + cursor
-  globals.css       # design tokens + base + utility classes
-  robots.ts         # /robots.txt
-  sitemap.ts        # /sitemap.xml
-  fonts/            # self-hosted woff2 + next/font config
-
-components/
-  layout/           # Navbar, Footer, SectionHeader
-  sections/         # Hero, SelectedWork, Services, Process, About, Journal, FinalCTA
-  providers/        # SmoothScroll (Lenis), Cursor
-  ui/               # Container, Grain, Wordmark, Marquee, MagneticButton, reveals…
-
-hooks/
-  useInViewOnce.ts  # reliable IntersectionObserver reveal hook
-
-lib/
-  data/             # content: site, projects, services, process, journal
-  utils.ts          # cn() class merge helper
+proxy.ts                 # / and unknown paths -> /en or /ar (Accept-Language)
+app/[lang]/              # root layout (lang, dir, metadata, JSON-LD), page, 404
+app/api/telegram/        # contact form -> Telegram
+components/site/         # Header, Hero, Work, Process, Studio, Contact, Footer
+components/darkroom/     # ASCII-negative develop engine + plate
+components/eclipse/      # hero mark engine
+lib/content/{en,ar}.ts   # every visitor-facing string, same shape in both
+lib/data/                # language-neutral facts: phones, URLs, projects
+lib/lead.ts              # contact form rules, shared by form and API
 ```
 
 ## Editing content
 
-All copy lives in [`lib/data/`](lib/data/) — no hard‑coded strings in components:
+Copy lives in `lib/content/en.ts` and `lib/content/ar.ts`; TypeScript fails the build if the Arabic file is missing a key. Phone numbers, URLs and project screenshots live in `lib/data/`.
 
-- `site.ts` — brand, nav, socials, contact email
-- `projects.ts` — selected work (each with a generative duotone cover)
-- `services.ts` · `process.ts` · `journal.ts`
+To add a project: add the screenshot (1600×1000 webp) to `public/images/projects/`, an entry to `liveProjects` in `lib/data/projects.ts`, and its copy under `projects` in both content files.
 
-## Design tokens
+## Environment
 
-Colors, the fluid type scale, and easings are defined once in [`app/globals.css`](app/globals.css):
-
-| Token                   | Value                                        |
-| ----------------------- | -------------------------------------------- |
-| `--color-void`          | `#000000` (background)                       |
-| `--color-secondary`     | `#141418`                                    |
-| `--color-surface`       | `#1b1b20`                                    |
-| `--color-elevated`      | `#26262a`                                    |
-| `--color-text`          | `#ffffff`                                    |
-| `--color-muted`         | `#a1a1aa`                                    |
-| `--color-faint`         | `#8a8a93`                                    |
-| `--color-line`          | `rgba(255,255,255,0.1)`                      |
-| `--color-line-strong`   | `rgba(255,255,255,0.2)`                      |
-| `--color-accent`        | `#7c5cff` (deep ultraviolet, used sparingly) |
-| `--color-accent-bright` | `#9a80ff`                                    |
-
-## Deploy
-
-Optimized for [Vercel](https://vercel.com) — zero config. `pnpm build` produces a statically‑prerendered homepage.
+See `.env.example`: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (required for the form), Upstash keys (optional rate limit; fails open without them).
 
 ## Security — accepted advisories
 
@@ -113,15 +55,13 @@ Optimized for [Vercel](https://vercel.com) — zero config. `pnpm build` produce
 
 Both versions are pinned inside `next`'s own dependency tree — no released `next` version has patched them yet. **Decision: do not force these via `pnpm.overrides`.** Overriding a version next bundles internally risks breaking its own image/CSS pipelines in ways that are hard to predict from outside, for advisories that aren't actually reachable in this app's threat model. Re-run `pnpm audit --prod` after each future `next` upgrade and remove this note once both clear.
 
----
-
-© VΛNTΛ. All rights reserved.
-
 ## Before launch: needs client confirmation
 
-Items marked `CONFIRM` in `lib/data/*`, plus content questions for Ali:
+Items marked `CONFIRM` in `lib/`, plus content questions for Ali:
 
-- **Origin section, founders**: still lists Ali Amir Husseini and Ali Khafaji as co-founders (`lib/data/origin.ts`). Confirm this is current.
+- **Arabic copy**: all of `lib/content/ar.ts` needs a native read.
+- **Founders**: Ali Khafaji and Ali Amir Husseini as co-founders and developers (confirmed by Ali, 2026-12-23). Check both portfolio URLs are live (`lib/data/site.ts`).
+- **Process steps**: confirm the five steps in `lib/content/*` match how you actually work (for example, clients review designs before the build).
 - **Sarah Boutique**: launch status, and the live URL if there is one (`lib/data/projects.ts`).
-- **Karout Lex**: how much of the client's system may be described publicly (`lib/data/projects.ts`).
+- **Karout Lex**: how much of the client's system may be described publicly.
 - **Case-study permission**: every client named in `lib/data/projects.ts` has agreed to be shown (confirmed by Ali, 2026-12-23).

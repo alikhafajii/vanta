@@ -2,81 +2,43 @@
 
 ## What this system does
 
-VANTA is a marketing/portfolio site for a dev studio. Almost the entire site
-is static/client-rendered editorial content (hero, about, services, selected
-work, origin story). The one piece of real logic is a conversion flow: a
-multi-step onboarding form at `/start-project` that collects a prospective
-client's requirements and posts them to a Telegram chat via the site's only
-backend route. There is no database — the Telegram chat itself is the lead
-log.
+Vanta's studio site. One page per language (`/en`, `/ar`) showing the hero
+mark, live client work, the process, the two founders, and a contact section.
+The only server logic is the contact form: POST to `/api/telegram`, which
+forwards the enquiry to a Telegram chat. No database; the chat is the lead log.
 
 ## Shape
 
-- `app/(marketing)/page.tsx` composes the homepage from `components/sections/*`
-  (Hero, About, Origin, Services, SelectedWork, WorkPlate, FinalCTA, HeroGalaxy)
-- `app/start-project/page.tsx` renders `components/start/StartExperience.tsx`,
-  a self-contained multi-step form, deliberately outside the marketing chrome
-- `app/providers.tsx` wraps the app in `MotionConfig` + `Preloader` +
-  `SmoothScroll` (Lenis) + `NetworkStatus`
-- Lead data flow: `StartExperience` collects `Answers` client-side → POST JSON
-  to `/api/telegram` → the route re-validates everything server-side using the
-  _same_ validator functions the client used, imported from
-  `lib/data/onboarding.ts` (client and server import one shared implementation,
-  so the two can't drift) → on success, `buildTelegramMessage()` formats the
-  text and the route calls Telegram's `sendMessage` directly via `fetch`
+- `proxy.ts`: locale redirect (Accept-Language, default `en`). Skips `api`,
+  `_next` and any path with a file extension.
+- `app/[lang]/layout.tsx`: root layout, statically generated for both
+  locales (`dynamicParams = false`). Sets `lang`, `dir`, metadata with
+  hreflang alternates, and the `ProfessionalService` JSON-LD.
+- `app/[lang]/page.tsx`: server-composes `components/site/*` from the
+  locale's dictionary. Only two client islands: `EclipseAscii` (hero) and
+  `DevelopPlate` (one per project), plus `ContactForm`.
+- Lead flow: `ContactForm` validates with `lib/lead.ts` → POST JSON
+  `{ lead, locale, startedAt, honeypot }` → route checks same-origin, rate
+  limit, honeypot, timing trap, shape and the same `invalidField` rule → Telegram
+  `sendMessage`. Errors return codes (`name`, `reach`, `rate`, `server`…) that
+  the form maps to localized copy.
 
-## Modules
+## Darkroom engine (`components/darkroom/develop.ts`)
 
-- `app/api/telegram/route.ts` — the only server logic in the repo. Order of
-  checks: same-origin guard → Upstash sliding-window rate limit (fails open if
-  Redis env is unset) → JSON shape guard → honeypot + timing-trap anti-bot →
-  shared format validators → shared step-completeness validators → Telegram
-  `sendMessage`. Its only internal dependencies are `lib/data/onboarding.ts`
-  and `lib/data/site.ts`.
-- `lib/data/*.ts` — copy and onboarding step/validation logic; the single
-  source of truth for both UI text and what counts as a valid submission.
-- `components/sections/*` — one component per homepage section, each
-  independently revealed via `hooks/useInViewOnce.ts`.
-- `components/ui/*` — shared primitives (Reveal, MagneticButton, Marquee,
-  ArrowLink, Wordmark, …) plus three WebGL/canvas components kept as `.jsx`:
-  Galaxy (OGL), Aurora (OGL), ASCIIText (three.js).
-- `components/providers/*` — Preloader, SmoothScroll, NetworkStatus —
-  app-level concerns, mounted once in `app/providers.tsx`.
-- `hooks/useInViewOnce.ts` — the only hook in the repo; a custom
-  intersection-observer reveal trigger, built to replace Motion's
-  `whileInView` (see docs/DECISIONS.md).
-
-## Data
-
-No database, no ORM. The only persisted state:
-
-- Whatever the client holds in memory during the onboarding flow — reload
-  persistence was not checked in this pass, don't assume either behavior
-- The Telegram chat — every successful submission becomes a message there;
-  that chat is the de facto lead log
-- Upstash Redis holds only rate-limit counters (`vanta:start-project` prefix,
-  5 requests / 10 min sliding window per IP) — no lead data touches it
+- Samples the screenshot at 3×5 points per character cell; glyph weight is
+  edge strength plus local contrast (integral-image mean), normalized per
+  image at the 98.5th percentile, so flat fields drop to black on any theme.
+- Strong, coherent edges (structure tensor) get `- | / \`; the rest use a
+  density ramp. Glyphs come from a pre-rendered atlas (12 brightness levels).
+- Develop order follows the darkness of the positive (shadows first) plus
+  noise. Cells are bucketed by progress so a frame changes fill state 8 times,
+  not per cell. Developed cells are cleared, letting the real `<img>` below
+  show; at rest the engine stops its rAF loop.
+- Built lazily when the plate is within half a viewport; ResizeObserver
+  re-lays-out; reduced motion switches instantly.
 
 ## Boundaries
 
-- Marketing chrome (Navbar/Footer) must not leak into `/start-project` —
-  enforced structurally by keeping that route outside `app/(marketing)`, not
-  by a shared layout flag
-- The API route must never log the raw error object or the constructed
-  Telegram URL — both can carry `TELEGRAM_BOT_TOKEN` — only `err.message` is
-  logged
-- Server-side validation must stay in lockstep with client validation by
-  importing the shared functions in `lib/data/onboarding.ts`, never
-  reimplementing the rules independently
-
-## Known weak points
-
-- No automated tests anywhere — lint/build are the only mechanical checks,
-  and neither currently runs in the dev environment this was written in
-  (pnpm/corepack is broken and `node_modules` isn't installed — see
-  CLAUDE.md Gotchas)
-- `animejs` is fully installed with zero usages — dead weight in the
-  bundle/lockfile
-- Rate limiting fails open by design when Upstash env vars are absent — fine
-  for a low-traffic form, but means zero spam protection beyond the
-  honeypot/timing trap in that state
+- The API route never logs the raw error object or the Telegram URL.
+- Server and client validation share `lib/lead.ts`; never reimplement it.
+- Copy never goes in components; facts never go in the content files twice.

@@ -1,9 +1,32 @@
 # VANTA
 
-> VANTA is a creative digital studio. The new website is coming soon.
+> VANTA is a web studio in Lebanon making bespoke, bilingual (English and Arabic) websites for businesses that want to stand out.
+
+VANTA designs and builds marketing websites end to end: design, bilingual EN/AR build with proper right-to-left layouts, a private admin so clients can edit their own content, search and speed, then launch and ongoing care.
+
+## Services
+
+- **Design**: art-directed sites built around the business, not a template.
+- **Bilingual build**: English and Arabic as equals, with right-to-left layouts.
+- **Your own admin**: clients edit products, photos and contacts themselves.
+- **Search & speed**: fast on mobile, structured for search engines and AI assistants, set up for WhatsApp enquiries.
+- **Launch & care**: domain, hosting, launch, and monthly maintenance.
+
+## Selected work
+
+- [UMB Insurance](https://www.umbrokerage.com): bilingual site for a Lebanese insurance broker.
+- [Ameen Ftouni](https://ameenftouni.com): editorial site and CMS for an economist.
+- [Eid Electric](https://www.electriceid.com): bilingual group site and product catalogue for two Lebanese factories.
+- [EK Constructions](https://ekconstructionsau.com): site for a Sydney aluminium, glass and steel builder.
+
+## Pages
+
+- [Home](https://www.vantadevs.com): studio overview, selected work, services, and origin story.
+- [Start a Project](https://www.vantadevs.com/start-project): guided intake to share what you're building.
 
 ## Contact
 
 - WhatsApp: +961 81 049 409 (https://wa.me/96181049409)
 - WhatsApp: +961 76 845 834 (https://wa.me/96176845834)
+- Email: vantadevss@gmail.com
 - Instagram: https://instagram.com/vantadevs

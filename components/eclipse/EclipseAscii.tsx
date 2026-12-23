@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { createEclipse } from "./engine";
+import { createEclipse, type MarkPlacement } from "./engine";
 
 type EclipseAsciiProps = {
   /** Accessible description of the artwork. */
@@ -11,6 +11,9 @@ type EclipseAsciiProps = {
   src?: string;
   /** Monospace font for the glyphs (falls back to the system stack). */
   fontUrl?: string;
+  /** Mark placement for wide and tall containers. Omit for the centred default. */
+  landscape?: MarkPlacement;
+  portrait?: MarkPlacement;
 };
 
 /** Frame budget before the grid is coarsened once (ms of engine work). */
@@ -27,10 +30,15 @@ export function EclipseAscii({
   className = "",
   src = "/brand/newlg.webp",
   fontUrl = "/fonts/eclipse-mono.woff2",
+  landscape,
+  portrait,
 }: EclipseAsciiProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const glowRef = useRef<HTMLCanvasElement>(null);
+
+  // Placement arrives as fresh objects; key it by value so the engine isn't rebuilt needlessly.
+  const placementKey = JSON.stringify({ landscape, portrait });
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -39,7 +47,8 @@ export function EclipseAscii({
     if (!wrap || !canvas || !glow) return;
 
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const engine = createEclipse({ canvas, glow, src, fontUrl, reducedMotion: motion.matches });
+    const placement = JSON.parse(placementKey) as { landscape?: MarkPlacement; portrait?: MarkPlacement };
+    const engine = createEclipse({ canvas, glow, src, fontUrl, placement, reducedMotion: motion.matches });
 
     let raf = 0;
     let visible = true;
@@ -146,7 +155,7 @@ export function EclipseAscii({
       motion.removeEventListener("change", onMotionChange);
       engine.destroy();
     };
-  }, [src, fontUrl]);
+  }, [src, fontUrl, placementKey]);
 
   return (
     <div ref={wrapRef} role="img" aria-label={label} className={`relative overflow-hidden bg-black ${className}`}>

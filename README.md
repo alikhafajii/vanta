@@ -116,3 +116,12 @@ Both versions are pinned inside `next`'s own dependency tree — no released `ne
 ---
 
 © VΛNTΛ. All rights reserved.
+
+## Before launch: needs client confirmation
+
+Items marked `CONFIRM` in `lib/data/*`, plus content questions for Ali:
+
+- **Origin section, founders**: still lists Ali Amir Husseini and Ali Khafaji as co-founders (`lib/data/origin.ts`). Confirm this is current.
+- **Sarah Boutique**: launch status, and the live URL if there is one (`lib/data/projects.ts`).
+- **Karout Lex**: how much of the client's system may be described publicly (`lib/data/projects.ts`).
+- **Case-study permission**: every client named in `lib/data/projects.ts` has agreed to be shown (confirmed by Ali, 2026-12-23).

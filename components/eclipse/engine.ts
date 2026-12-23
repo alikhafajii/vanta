@@ -61,6 +61,22 @@ export type EclipseOptions = {
   src: string;
   fontUrl: string;
   reducedMotion: boolean;
+  placement?: { landscape?: MarkPlacement; portrait?: MarkPlacement };
+};
+
+/** Where the mark sits, as fractions of the canvas. Portrait/landscape differ. */
+export type MarkPlacement = {
+  /** Vertical centre of the mark (0 top .. 1 bottom). */
+  y: number;
+  /** Max mark width as a fraction of canvas width. */
+  width: number;
+  /** Max mark height as a fraction of canvas height. */
+  height: number;
+};
+
+const DEFAULT_PLACEMENT = {
+  landscape: { y: 0.56, width: 0.8, height: 0.5 },
+  portrait: { y: 0.5, width: 0.94, height: 0.5 },
 };
 
 export type EclipseEngine = {
@@ -137,7 +153,14 @@ const whiteAlpha = (a: number) => ((a << 24) | 0xffffff) >>> 0;
 /* ------------------------------------------------------------------ */
 /* Engine                                                              */
 /* ------------------------------------------------------------------ */
-export function createEclipse({ canvas, glow, src, fontUrl, reducedMotion }: EclipseOptions): EclipseEngine {
+export function createEclipse({
+  canvas,
+  glow,
+  src,
+  fontUrl,
+  reducedMotion,
+  placement,
+}: EclipseOptions): EclipseEngine {
   const ctx = canvas.getContext("2d", { alpha: false });
   const glowCtx = glow.getContext("2d");
   if (!ctx || !glowCtx) throw new Error("2D canvas unavailable");
@@ -259,11 +282,14 @@ export function createEclipse({ canvas, glow, src, fontUrl, reducedMotion }: Ecl
 
     // ---- Place the mark (device px). Leave headroom for the corona. ----
     const portrait = devW < devH;
+    const place = portrait
+      ? (placement?.portrait ?? DEFAULT_PLACEMENT.portrait)
+      : (placement?.landscape ?? DEFAULT_PLACEMENT.landscape);
     const aspect = CROP.w / CROP.h;
-    const markW = Math.min(devW * (portrait ? 0.94 : 0.8), devH * 0.5 * aspect);
+    const markW = Math.min(devW * place.width, devH * place.height * aspect);
     const markH = markW / aspect;
     const markX = (devW - markW) / 2;
-    const markY = devH * (portrait ? 0.5 : 0.56) - markH / 2;
+    const markY = devH * place.y - markH / 2;
     const k = markW / CROP.w; // device px per source px
     ringX = markX + RING.cx * k;
     ringY = markY + RING.cy * k;
